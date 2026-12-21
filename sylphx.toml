@@ -1,0 +1,3 @@
+[ci]
+formal = "none"
+formal_reason = "GitHub organization profile and shared workflow metadata only; no runtime code or Rust engine."

@@ -1,55 +1,59 @@
-name: ci
+name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
+    types: [checks_requested]
+  push:
+    branches: [main]
+  workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  validate:
-    runs-on: sylphx-linux-standard
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - name: Chat senders
-        uses: SylphxAI/.github/.github/actions/chat-senders@main
-        with:
-          mode: fail
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.5
-      - name: Validate tracked JSON and YAML
-        run: |
-          set -euo pipefail
-          export PATH="$HOME/.bun/bin:$PATH"
-          git ls-files -z -- '*.[jJ][sS][oO][nN]' '*.[yY][mM][lL]' '*.[yY][aA][mM][lL]' | bun -e '
-            for (const path of (await Bun.stdin.text()).split("\0").filter(Boolean)) {
-              try {
-                const text = await Bun.file(path).text();
-                if (path.toLowerCase().endsWith(".json")) JSON.parse(text);
-                else Bun.YAML.parse(text);
-              } catch (error) {
-                console.error(path + ": " + error.message);
-                process.exitCode = 1;
-              }
-            }
-          '
+  gates:
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+      actions: read
+    uses: SylphxAI/.github/.github/workflows/standard-ci.yml@main
+    with:
+      conformance-mode: enforce
+      static-cmd: |
+        PYTHONPATH="$RUNNER_TEMP/ci-standard-pyyaml-6.0.4${PYTHONPATH:+:$PYTHONPATH}" python3 - <<'PY'
+        import json, pathlib, subprocess, sys, yaml
+        files = subprocess.check_output(['git', 'ls-files', '-z', '--', '*.[jJ][sS][oO][nN]', '*.[yY][mM][lL]', '*.[yY][aA][mM][lL]']).split(b'\0')
+        ok = True
+        for raw in files:
+            if not raw:
+                continue
+            p = pathlib.Path(raw.decode())
+            try:
+                txt = p.read_text(encoding='utf-8')
+                if p.suffix.lower() == '.json':
+                    json.loads(txt)
+                else:
+                    yaml.safe_load(txt)
+            except Exception as exc:
+                print(f'{p}: {exc}', file=sys.stderr)
+                ok = False
+        sys.exit(0 if ok else 1)
+        PY
 
   ci-ok:
-    if: ${{ always() }}
-    needs: [validate]
-    runs-on: sylphx-linux-standard
+    if: always()
+    needs: [gates]
+    runs-on: ${{ github.event.repository.visibility == 'public' && 'ubuntu-latest' || 'sylphx-linux-control' }}
     timeout-minutes: 5
+    permissions: {}
     steps:
-      - name: Require successful validate
-        env:
-          RESULT: ${{ needs.validate.result }}
-        run: |
-          if [ "$RESULT" != success ]; then
-            echo "Required job validate did not succeed: $RESULT" >&2
-            exit 1
-          fi
+      - uses: SylphxAI/.github/.github/actions/ci-ok@main
+        with:
+          needs: ${{ toJSON(needs) }}
+          required: gates
